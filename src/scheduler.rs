@@ -1,15 +1,16 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use reqwest::Method;
+use reqwest::{Client, Method};
 
 use crate::oidc::Issuer;
-use crate::state::{Delivery, Emulator, HttpMethod, Outcome, Request, Token};
+use crate::state::{Delivery, Emulator, HttpMethod, Outcome, Request, Started, Token};
 
 pub(crate) async fn run(emulator: Arc<Emulator>, issuer: Arc<Issuer>) {
-    let client = reqwest::Client::new();
+    let client = Client::new();
     loop {
-        let (deliveries, wait) = emulator.state.lock().unwrap().start_due(SystemTime::now());
+        let Started { deliveries, wait } =
+            emulator.state.lock().unwrap().start_due(SystemTime::now());
         for delivery in deliveries {
             tokio::spawn(deliver(
                 emulator.clone(),
@@ -30,12 +31,7 @@ pub(crate) async fn run(emulator: Arc<Emulator>, issuer: Arc<Issuer>) {
     }
 }
 
-async fn deliver(
-    emulator: Arc<Emulator>,
-    issuer: Arc<Issuer>,
-    client: reqwest::Client,
-    delivery: Delivery,
-) {
+async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, delivery: Delivery) {
     let outcome = match &delivery.request {
         Some(request) => send(&issuer, &client, request).await,
         None => Outcome::Unreachable,
@@ -58,7 +54,7 @@ async fn deliver(
     emulator.wake.notify_one();
 }
 
-async fn send(issuer: &Issuer, client: &reqwest::Client, request: &Request) -> Outcome {
+async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Outcome {
     let method = match request.http_method {
         HttpMethod::Post => Method::POST,
         HttpMethod::Get => Method::GET,

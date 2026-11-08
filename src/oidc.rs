@@ -1,7 +1,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::digest;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
@@ -35,7 +35,7 @@ impl Issuer {
             .expect("times are after the epoch")
             .as_secs();
         // Stands in for service account's numeric unique ID, which only IAM knows
-        let hash = digest(&SHA256, service_account_email.as_bytes());
+        let hash = digest::digest(&digest::SHA256, service_account_email.as_bytes());
         let unique_id = format!(
             "1{:020}",
             u64::from_be_bytes(hash.as_ref()[..8].try_into().expect("hash has 8 bytes"))

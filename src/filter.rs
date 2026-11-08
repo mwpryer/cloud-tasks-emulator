@@ -13,8 +13,15 @@ pub(crate) enum Expression {
     Any(Vec<Expression>),
     Not(Box<Expression>),
     Present(String),
-    Contains(String, String),
-    Compare(String, Comparator, Scalar),
+    Contains {
+        path: String,
+        needle: String,
+    },
+    Compare {
+        path: String,
+        comparator: Comparator,
+        operand: Scalar,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,7 +72,7 @@ pub(crate) fn parse(filter: &str) -> Result<Expression, Status> {
         return Ok(Expression::All(Vec::new()));
     }
     let expression = parser.expression()?;
-    parser.expect(Token::End)?;
+    parser.expect(&Token::End)?;
     Ok(expression)
 }
 
@@ -84,7 +91,7 @@ impl Expression {
                 Value::Time(time) => time.is_some(),
                 Value::Message(present) => present,
             },
-            Expression::Contains(path, needle) => {
+            Expression::Contains { path, needle } => {
                 match value(queue, path).expect("resolved at parse") {
                     Value::Text(text) => text.to_lowercase().contains(needle),
                     Value::Texts(texts) => texts
@@ -93,7 +100,11 @@ impl Expression {
                     _ => unreachable!("only text fields take a substring"),
                 }
             }
-            Expression::Compare(path, comparator, operand) => {
+            Expression::Compare {
+                path,
+                comparator,
+                operand,
+            } => {
                 // Unset durations and times compare as zero, as in Cloud Tasks
                 let field = match value(queue, path).expect("resolved at parse") {
                     Value::Enum(number, _) => Scalar::Number(number.into()),
@@ -251,7 +262,10 @@ fn restriction(field: &str, comparator: Comparator, operand: &str) -> Result<Exp
             )));
         }
         Value::Text(_) | Value::Texts(_) if comparator == Comparator::Has => {
-            return Ok(Expression::Contains(path, operand.to_lowercase()));
+            return Ok(Expression::Contains {
+                path,
+                needle: operand.to_lowercase(),
+            });
         }
         Value::Text(_) | Value::Texts(_) => {
             return Err(Status::unimplemented(
@@ -274,7 +288,11 @@ fn restriction(field: &str, comparator: Comparator, operand: &str) -> Result<Exp
             Scalar::Nanos(time.as_nanosecond())
         }
     };
-    Ok(Expression::Compare(path, comparator, scalar))
+    Ok(Expression::Compare {
+        path,
+        comparator,
+        operand: scalar,
+    })
 }
 
 /// For token where parsing failed, `<EOF>` at end
@@ -355,8 +373,8 @@ impl Parser {
         found
     }
 
-    fn expect(&mut self, expected: Token) -> Result<(), Status> {
-        if *self.peek() == expected {
+    fn expect(&mut self, expected: &Token) -> Result<(), Status> {
+        if self.peek() == expected {
             self.take();
             Ok(())
         } else {
@@ -432,7 +450,7 @@ impl Parser {
         if self.peek() == &Token::Open {
             self.take();
             let expression = self.expression()?;
-            self.expect(Token::Close)?;
+            self.expect(&Token::Close)?;
             return Ok(expression);
         }
         let field = match self.peek() {

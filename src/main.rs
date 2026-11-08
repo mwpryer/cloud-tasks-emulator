@@ -1,5 +1,6 @@
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{self, SignalKind};
+use url::Url;
 
 const ISSUER_REQUIRED: &str = "OIDC_ISSUER is required and must be an http or https origin, for example http://127.0.0.1:8123";
 const QUEUES_REQUIRED: &str = "QUEUES is required and lists full queue names separated by commas, for example projects/p/locations/l/queues/q, or is empty for none";
@@ -16,8 +17,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         queues => queues.split(',').map(str::to_owned).collect(),
     };
     // Process running as PID 1 in container ignores signals it has no handler for
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = unix::signal(SignalKind::interrupt())?;
+    let mut terminate = unix::signal(SignalKind::terminate())?;
     let listener = TcpListener::bind(&address).await?;
     eprintln!("Cloud Tasks emulator listening on {address}");
     tokio::select! {
@@ -30,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 /// None unless `url` is bare http or https origin
 fn origin(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url).ok()?;
+    let url = Url::parse(url).ok()?;
     let origin = url.origin().ascii_serialization();
     (matches!(url.scheme(), "http" | "https") && format!("{origin}/") == url.as_str())
         .then_some(origin)

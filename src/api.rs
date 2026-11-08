@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::fmt::strtime::BrokenDownTime;
-use prost::Message;
 use prost_reflect::{DynamicMessage, Kind, ReflectMessage};
 use prost_types::{Any, Timestamp};
 use tonic::{Code, Request, Response, Status};
+use url::{Host, Url};
+use uuid::Uuid;
 
 use crate::proto::google::cloud::tasks::v2 as pb;
 use crate::proto::google::cloud::tasks::v2::cloud_tasks_server::CloudTasks;
@@ -89,28 +89,28 @@ fn insert_task(
     task: pb::Task,
     view: pb::task::View,
 ) -> Result<pb::Task, Status> {
+    use prost::Message;
+
     let mut http_request = match task.message_type {
         Some(pb::task::MessageType::HttpRequest(http)) => http_request(http)?,
         Some(pb::task::MessageType::AppEngineHttpRequest(_)) => return Err(no_app_engine(parent)),
         None => return Err(Status::invalid_argument("Task.payload_type is not set.")),
     };
     let task_retry_config = task.retry_config.map(retry_config).transpose()?;
-    let dispatch_deadline = task
-        .dispatch_deadline
-        .map(|deadline| {
-            Duration::try_from(deadline)
-                .ok()
-                // Cloud Tasks keeps milliseconds
-                .map(|deadline| Duration::from_millis(deadline.as_millis() as u64))
-                .filter(|deadline| {
-                    (Duration::from_secs(15)..=Duration::from_secs(30 * 60)).contains(deadline)
-                })
-                .ok_or_else(|| {
-                    Status::invalid_argument("Task.dispatchDeadline must be between [15s, 30m].")
-                })
-        })
-        .transpose()?
-        .unwrap_or(Duration::from_secs(10 * 60));
+    let dispatch_deadline = match task.dispatch_deadline {
+        None => Duration::from_secs(10 * 60),
+        Some(deadline) => {
+            let out_of_range =
+                || Status::invalid_argument("Task.dispatchDeadline must be between [15s, 30m].");
+            let deadline = Duration::try_from(deadline).map_err(|_| out_of_range())?;
+            // Cloud Tasks keeps milliseconds
+            let deadline = Duration::from_millis(deadline.as_millis() as u64);
+            if !(Duration::from_secs(15)..=Duration::from_secs(30 * 60)).contains(&deadline) {
+                return Err(out_of_range());
+            }
+            deadline
+        }
+    };
     let now = SystemTime::now();
     let schedule_time = match task.schedule_time {
         None => now,
@@ -121,16 +121,15 @@ fn insert_task(
             ));
         }
         Some(time) => {
-            let schedule_time = SystemTime::try_from(time)
+            // Zero before epoch, which moves to now like any past time
+            let since_epoch = SystemTime::try_from(time)
                 .ok()
                 .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-                // Cloud Tasks keeps microseconds
-                .map(|since_epoch| {
-                    SystemTime::UNIX_EPOCH + Duration::from_micros(since_epoch.as_micros() as u64)
-                })
-                // Cloud Tasks moves any past time to now, even one before epoch
-                .filter(|&schedule_time| schedule_time > now)
-                .unwrap_or(now);
+                .unwrap_or_default();
+            // Cloud Tasks keeps microseconds and moves any past time to now
+            let schedule_time = (SystemTime::UNIX_EPOCH
+                + Duration::from_micros(since_epoch.as_micros() as u64))
+            .max(now);
             if schedule_time > now + Duration::from_secs(720 * 60 * 60) {
                 return Err(Status::invalid_argument(format!(
                     "The Task.scheduleTime, {}, is too far in the future. Schedule time must be no more than 720h in the future.",
@@ -156,7 +155,7 @@ fn insert_task(
     }
     // Checks only host, allowing http URLs Cloud Tasks rejects tokens for, so local handlers get tokens
     if let Some(AuthorizationHeader::OAuthToken { .. }) = http_request.authorization_header
-        && !reqwest::Url::parse(&http_request.url).is_ok_and(|url| {
+        && !Url::parse(&http_request.url).is_ok_and(|url| {
             url.host_str()
                 .is_some_and(|host| host.ends_with(".googleapis.com"))
         })
@@ -347,7 +346,7 @@ impl CloudTasks for Emulator {
         // Absent mask updates every field, while empty one updates none
         let merged = match request.update_mask {
             None => update,
-            Some(mask) => masked(current, update, &mask.paths)?,
+            Some(mask) => masked(&current, &update, &mask.paths)?,
         };
         let name = merged.name.clone();
         let config = queue_config(merged)?;
@@ -1154,6 +1153,8 @@ fn check_project(name: &str, method: &str) -> Result<(), Status> {
 
 /// Status with `details`, which clients read from `grpc-status-details-bin` trailer
 fn detailed(code: Code, message: &str, details: Vec<Any>) -> Status {
+    use prost::Message;
+
     let status = rpc::Status {
         code: code as i32,
         message: message.to_owned(),
@@ -1227,7 +1228,7 @@ fn check_task_queue(parent: &str, name: &str) -> Result<(), Status> {
 
 fn operation_name(state: &State, parent: &str, request_id: String) -> Result<String, Status> {
     let id = if request_id.is_empty() {
-        uuid::Uuid::new_v4().to_string()
+        Uuid::new_v4().to_string()
     } else {
         request_id
     };
@@ -1271,15 +1272,15 @@ fn check_ids(ids: &[&str], collections: &[&str]) -> Result<(), Status> {
 }
 
 /// Copies fields named in `paths` from `update` onto `current`, leaving output-only ones unread
-fn masked(current: pb::Queue, update: pb::Queue, paths: &[String]) -> Result<pb::Queue, Status> {
+fn masked(current: &pb::Queue, update: &pb::Queue, paths: &[String]) -> Result<pb::Queue, Status> {
     let queue = crate::DESCRIPTORS
         .get_message_by_name("google.cloud.tasks.v2.Queue")
         .expect("descriptors include the queue");
     let mut merged = DynamicMessage::new(queue.clone());
-    merged.transcode_from(&current).expect("queues transcode");
+    merged.transcode_from(current).expect("queues transcode");
     let mut update_message = DynamicMessage::new(queue);
     update_message
-        .transcode_from(&update)
+        .transcode_from(update)
         .expect("queues transcode");
     for path in paths {
         merge(&mut merged, &update_message, path)
@@ -1343,15 +1344,17 @@ fn pacific_time(time: Timestamp) -> String {
 }
 
 /// Pages through names under `prefix`, using last name returned as opaque page token
-fn page<T, U>(
-    items: &BTreeMap<String, T>,
+fn page<Item, Proto>(
+    items: &BTreeMap<String, Item>,
     prefix: &str,
     request_type: &str,
     page_size: i32,
     max_page_size: usize,
     page_token: &str,
-    to_proto: impl Fn(&T) -> U,
-) -> Result<(Vec<U>, String), Status> {
+    to_proto: impl Fn(&Item) -> Proto,
+) -> Result<(Vec<Proto>, String), Status> {
+    use base64::Engine;
+
     let page_size = match usize::try_from(page_size) {
         Ok(0) => max_page_size,
         Ok(page_size) => page_size.min(max_page_size),
@@ -1376,7 +1379,7 @@ fn page<T, U>(
         None => Bound::Included(prefix),
         Some(name) => Bound::Excluded(name.as_str()),
     };
-    let items: Vec<(&String, &T)> = items
+    let items: Vec<(&String, &Item)> = items
         .range::<str, _>((start, Bound::Unbounded))
         .take_while(|(name, _)| name.starts_with(prefix))
         .take(page_size)
@@ -1629,7 +1632,7 @@ fn http_target(target: pb::HttpTarget) -> Result<HttpTarget, Status> {
                 .map_err(|_| parse_error(""))?;
             if let Some(host) = &uri.host
                 // Only bare host, which parses back to itself
-                && !url::Host::parse(host)
+                && !Host::parse(host)
                     .is_ok_and(|parsed| parsed.to_string().eq_ignore_ascii_case(host))
             {
                 return Err(parse_error("Invalid Host."));

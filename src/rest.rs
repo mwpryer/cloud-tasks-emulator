@@ -1,6 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::uri::PathAndQuery;
@@ -21,7 +22,7 @@ use crate::proto::google::api::{HttpRule, http_rule};
 use crate::proto::google::rpc;
 
 /// Serves HTTP/JSON mapping of API by calling `grpc` in process
-pub fn router(grpc: Routes) -> axum::Router {
+pub fn router(grpc: Routes) -> Router {
     let http = DESCRIPTORS
         .get_extension_by_name("google.api.http")
         .expect("descriptors include google/api/annotations.proto");
@@ -45,7 +46,7 @@ pub fn router(grpc: Routes) -> axum::Router {
                 Some(http_rule::Pattern::Delete(template)) => (Method::DELETE, template),
                 pattern => panic!("Cloud Tasks maps no method as {pattern:?}"),
             };
-            Rule::new(rpc, method, &template, &rule.body)
+            Rule::new(&rpc, method, &template, &rule.body)
         })
         .collect();
     // Cloud Tasks maps GetOperation in its service config rather than its protos, and maps no other Operations RPC
@@ -58,7 +59,7 @@ pub fn router(grpc: Routes) -> axum::Router {
         })
         .expect("descriptors include the Operations service");
     rules.push(Rule::new(
-        get_operation,
+        &get_operation,
         Method::GET,
         "/v2/{name=projects/*/locations/*/operations/*}",
         "",
@@ -71,7 +72,7 @@ pub fn router(grpc: Routes) -> axum::Router {
         grpc,
         status,
     });
-    axum::Router::new()
+    Router::new()
         .route("/v2/{*path}", any(handle))
         .with_state(rest)
 }
@@ -88,12 +89,17 @@ struct Rule {
     /// Template's segments, where `*` matches any one segment
     segments: Vec<String>,
     verb: Option<String>,
-    /// Each variable's field path and segments it binds
-    variables: Vec<(String, Range<usize>)>,
+    variables: Vec<Variable>,
     body: Body,
     rpc: PathAndQuery,
     input: MessageDescriptor,
     output: MessageDescriptor,
+}
+
+struct Variable {
+    field_path: String,
+    /// Template segments it binds
+    segments: Range<usize>,
 }
 
 enum Body {
@@ -103,7 +109,7 @@ enum Body {
 }
 
 impl Rule {
-    fn new(rpc: MethodDescriptor, method: Method, template: &str, body: &str) -> Self {
+    fn new(rpc: &MethodDescriptor, method: Method, template: &str, body: &str) -> Self {
         let template = template.strip_prefix('/').expect("templates are absolute");
         let (mut remaining, verb) = match template.rsplit_once(':') {
             Some((path, verb)) if !verb.contains(['/', '}']) => (path, Some(verb.to_owned())),
@@ -117,7 +123,10 @@ impl Rule {
                 let (field, pattern) = variable.split_once('=').unwrap_or((variable, "*"));
                 let start = segments.len();
                 segments.extend(pattern.split('/').map(str::to_owned));
-                variables.push((field.to_owned(), start..segments.len()));
+                variables.push(Variable {
+                    field_path: field.to_owned(),
+                    segments: start..segments.len(),
+                });
                 remaining = after;
             } else {
                 let end = remaining.find('/').unwrap_or(remaining.len());
@@ -165,7 +174,12 @@ impl Rule {
         matches.then(|| {
             self.variables
                 .iter()
-                .map(|(field, range)| (field.as_str(), segments[range.clone()].join("/")))
+                .map(|variable| {
+                    (
+                        variable.field_path.as_str(),
+                        segments[variable.segments.clone()].join("/"),
+                    )
+                })
                 .collect()
         })
     }
@@ -208,7 +222,7 @@ async fn handle(
                         message: format!("Invalid value \"{value}\" for query parameter 'alt'"),
                         details: Vec::new(),
                     };
-                    return respond(error(&rest.status, status), pretty);
+                    return respond(error(&rest.status, &status), pretty);
                 }
             },
             _ => fields.push((key, value)),
@@ -223,7 +237,7 @@ async fn handle(
             let options = SerializeOptions::new().use_enum_numbers(enum_numbers);
             (StatusCode::OK, to_json(&response, &options))
         }
-        Err(status) => error(&rest.status, status),
+        Err(status) => error(&rest.status, &status),
     };
     respond(json, pretty)
 }
@@ -364,16 +378,20 @@ fn check_field(
         };
         let value_kind = entry.map_entry_value_field().kind();
         match value.as_object() {
-            Some(entries) => entries
-                .values()
-                .for_each(|entry| check_value(entry, &value_kind, path, violations)),
+            Some(entries) => {
+                for entry in entries.values() {
+                    check_value(entry, &value_kind, path, violations);
+                }
+            }
             None => violations.push(invalid_value(path, &kind, value)),
         }
     } else if field.is_list() {
         match value.as_array() {
-            Some(items) => items
-                .iter()
-                .for_each(|item| check_value(item, &kind, path, violations)),
+            Some(items) => {
+                for item in items {
+                    check_value(item, &kind, path, violations);
+                }
+            }
             None => violations.push(invalid_value(path, &kind, value)),
         }
     } else {
@@ -522,7 +540,7 @@ impl Decoder for DynamicCodec {
     }
 }
 
-fn error(descriptor: &MessageDescriptor, status: rpc::Status) -> (StatusCode, Value) {
+fn error(descriptor: &MessageDescriptor, status: &rpc::Status) -> (StatusCode, Value) {
     let code = rpc::Code::try_from(status.code).expect("statuses carry google.rpc codes");
     let http = match code {
         rpc::Code::Ok => 200,
@@ -580,7 +598,11 @@ fn like_google(json: &mut Value) {
                 *json = Value::from(float as i64);
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(like_google),
+        Value::Array(items) => {
+            for item in items {
+                like_google(item);
+            }
+        }
         Value::Object(object) => {
             if object
                 .get("@type")
@@ -588,7 +610,9 @@ fn like_google(json: &mut Value) {
             {
                 object.shift_remove("value");
             }
-            object.values_mut().for_each(like_google);
+            for value in object.values_mut() {
+                like_google(value);
+            }
         }
         _ => {}
     }

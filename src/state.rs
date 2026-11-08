@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use reqwest::Url;
 use tokio::sync::Notify;
+use url::Url;
 
 use crate::names;
 use crate::proto::google::cloud::tasks::v2 as pb;
@@ -206,6 +206,12 @@ pub(crate) struct Delivery {
     pub request: Option<Request>,
 }
 
+/// Attempts `start_due` started, and how long until one could next start
+pub(crate) struct Started {
+    pub deliveries: Vec<Delivery>,
+    pub wait: Option<Duration>,
+}
+
 pub(crate) struct Request {
     pub http_method: HttpMethod,
     pub url: Url,
@@ -245,8 +251,8 @@ impl State {
         };
     }
 
-    /// Starts every due attempt that queue limits allow, and returns how long until one could next start
-    pub fn start_due(&mut self, now: SystemTime) -> (Vec<Delivery>, Option<Duration>) {
+    /// Starts every due attempt that queue limits allow
+    pub fn start_due(&mut self, now: SystemTime) -> Started {
         let mut deliveries = Vec::new();
         let mut wait: Option<Duration> = None;
         for queue in self.queues.values_mut() {
@@ -316,7 +322,7 @@ impl State {
                 ));
             }
         }
-        (deliveries, wait)
+        Started { deliveries, wait }
     }
 
     pub fn finish_attempt(&mut self, delivery: &Delivery, outcome: Outcome, now: SystemTime) {
@@ -496,10 +502,10 @@ impl Tombstones {
     }
 
     fn prune(&mut self, now: SystemTime) {
-        while let Some((removed_at, _)) = self.removed.front()
-            && *removed_at + self.window <= now
+        while let Some((_, name)) = self
+            .removed
+            .pop_front_if(|(removed_at, _)| *removed_at + self.window <= now)
         {
-            let (_, name) = self.removed.pop_front().expect("front was checked");
             self.names.remove(&name);
         }
     }
@@ -582,24 +588,28 @@ impl Task {
             .or(stored.authorization_header.as_ref());
         // Overrides, then injected headers, replace stored ones of same name
         let overrides = http_target.map_or(&[][..], |target| &target.header_overrides);
-        let mut headers: Vec<(String, String)> = stored
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !overrides
-                    .iter()
-                    .any(|(overridden, _)| overridden.eq_ignore_ascii_case(name))
-            })
-            .chain(overrides.iter().map(|(name, value)| (name, value)))
-            .filter(|(name, _)| {
-                !injected
-                    .iter()
-                    .any(|(injected, _)| injected.eq_ignore_ascii_case(name))
-                    && !(authorization_header.is_some()
-                        && name.eq_ignore_ascii_case("authorization"))
-            })
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+        let overridden = |name: &str| {
+            overrides
+                .iter()
+                .any(|(overridden, _)| overridden.eq_ignore_ascii_case(name))
+        };
+        let replaced = |name: &str| {
+            injected
+                .iter()
+                .any(|(injected, _)| injected.eq_ignore_ascii_case(name))
+                || (authorization_header.is_some() && name.eq_ignore_ascii_case("authorization"))
+        };
+        let mut headers = Vec::new();
+        for (name, value) in &stored.headers {
+            if !overridden(name) && !replaced(name) {
+                headers.push((name.clone(), value.clone()));
+            }
+        }
+        for (name, value) in overrides {
+            if !replaced(name) {
+                headers.push((name.clone(), value.clone()));
+            }
+        }
         headers.extend(injected);
         let http_method = http_target
             .and_then(|target| target.http_method)

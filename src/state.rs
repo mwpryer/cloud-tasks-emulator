@@ -133,7 +133,8 @@ pub(crate) struct Task {
 pub(crate) struct HttpRequest {
     pub url: String,
     pub http_method: HttpMethod,
-    pub headers: BTreeMap<String, String>,
+    /// In name order
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub authorization_header: Option<AuthorizationHeader>,
 }

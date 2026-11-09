@@ -1534,7 +1534,7 @@ fn http_request(request: pb::HttpRequest) -> Result<HttpRequest, Status> {
     Ok(HttpRequest {
         url: request.url,
         http_method,
-        headers,
+        headers: headers.into_iter().collect(),
         body: request.body,
         authorization_header,
     })
@@ -1863,7 +1863,7 @@ fn task_to_proto(task: &Task, view: pb::task::View) -> pb::Task {
         message_type: Some(pb::task::MessageType::HttpRequest(pb::HttpRequest {
             url: request.url.clone(),
             http_method: http_method_to_proto(request.http_method).into(),
-            headers: request.headers.clone(),
+            headers: request.headers.iter().cloned().collect(),
             body: if view == pb::task::View::Full {
                 request.body.clone()
             } else {

@@ -41,10 +41,12 @@ async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, d
         Outcome::DeadlineExceeded => "deadline exceeded".to_owned(),
         Outcome::Unreachable => "unreachable".to_owned(),
     };
-    match &delivery.request {
-        Some(request) => eprintln!("{} {}: {result}", delivery.task, request.url),
-        None => eprintln!("{}: {result}", delivery.task),
-    }
+    let line = match &delivery.request {
+        Some(request) => format!("{} {}: {result}\n", delivery.task, request.url),
+        None => format!("{}: {result}\n", delivery.task),
+    };
+    // One write, where eprintln! writes each piece separately
+    eprint!("{line}");
 
     emulator
         .state

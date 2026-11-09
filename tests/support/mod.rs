@@ -121,6 +121,10 @@ async fn respond(
             tokio::time::sleep(Duration::from_secs(20)).await;
             StatusCode::OK.into_response()
         }
+        "hold" => {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            StatusCode::OK.into_response()
+        }
         "redirect" => (
             StatusCode::FOUND,
             [(header::LOCATION, format!("{key}/200"))],

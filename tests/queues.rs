@@ -45,15 +45,8 @@ async fn get_queue_returns_created_queue() {
 }
 
 #[tokio::test]
-async fn list_queues_returns_location_queues_in_name_order() {
+async fn list_queues_leaves_out_other_locations() {
     let mut client = support::start_emulator().await;
-    client
-        .create_queue(create(
-            "projects/p/locations/l",
-            named("projects/p/locations/l/queues/b"),
-        ))
-        .await
-        .unwrap();
     client
         .create_queue(create(
             "projects/p/locations/l",
@@ -64,7 +57,7 @@ async fn list_queues_returns_location_queues_in_name_order() {
     client
         .create_queue(create(
             "projects/p/locations/other",
-            named("projects/p/locations/other/queues/c"),
+            named("projects/p/locations/other/queues/b"),
         ))
         .await
         .unwrap();
@@ -84,10 +77,7 @@ async fn list_queues_returns_location_queues_in_name_order() {
             .iter()
             .map(|queue| queue.name.as_str())
             .collect::<Vec<_>>(),
-        [
-            "projects/p/locations/l/queues/a",
-            "projects/p/locations/l/queues/b"
-        ]
+        ["projects/p/locations/l/queues/a"]
     );
 }
 

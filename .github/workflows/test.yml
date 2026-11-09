@@ -7,7 +7,10 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -16,3 +19,18 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  image:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDTASKS: http://127.0.0.1:8123/
+      CLOUDSDK_AUTH_ACCESS_TOKEN: token
+      CLOUDSDK_CORE_PROJECT: p
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t emulator .
+      - run: docker run -d -p 127.0.0.1:8123:8123 -e OIDC_ISSUER=http://127.0.0.1:8123 -e QUEUES= emulator
+      - run: curl --fail --retry 5 --retry-all-errors http://127.0.0.1:8123/v2/projects/p/locations/l/queues
+      - run: gcloud tasks queues create q --location l
+      - run: gcloud tasks create-http-task t --queue q --location l --url http://127.0.0.1:9/
+      - run: gcloud tasks describe t --queue q --location l

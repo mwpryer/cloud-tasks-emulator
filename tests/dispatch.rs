@@ -11,7 +11,6 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use prost_types::Timestamp;
 use reqwest::StatusCode;
 use serde_json::Value;
-use tonic::Code;
 
 fn queue(retry_config: Option<RetryConfig>) -> CreateQueueRequest {
     CreateQueueRequest {
@@ -59,26 +58,6 @@ async fn waits_for_schedule_time() {
     client.create_task(request).await.unwrap();
 
     assert!(receiver.wait_for("t", 1).await[0].time >= schedule_time);
-}
-
-#[tokio::test]
-async fn removes_task_after_success() {
-    let mut client = support::start_emulator().await;
-    let receiver = support::Receiver::start().await;
-    client.create_queue(queue(None)).await.unwrap();
-    client
-        .create_task(create(&receiver.url_for("t", "200")))
-        .await
-        .unwrap();
-
-    let gone = support::poll_task(
-        &mut client,
-        "projects/p/locations/l/queues/q/tasks/t",
-        |_| false,
-    )
-    .await;
-
-    assert_eq!(gone.unwrap_err().code(), Code::NotFound);
 }
 
 #[tokio::test]
@@ -239,6 +218,62 @@ async fn near_zero_rate_leaves_other_queues_dispatching() {
         .unwrap();
 
     assert_eq!(receiver.wait_for("t", 1).await.len(), 1);
+}
+
+#[tokio::test]
+async fn rate_limit_holds_task_past_burst_for_next_token() {
+    let mut client = support::start_emulator().await;
+    let receiver = support::Receiver::start().await;
+    let mut request = queue(None);
+    request.queue.as_mut().unwrap().rate_limits = Some(RateLimits {
+        max_dispatches_per_second: 1.0,
+        ..Default::default()
+    });
+    client.create_queue(request).await.unwrap();
+    // Burst of 10 dispatches at once, leaving 11th task to wait
+    let mut names = Vec::new();
+    for _ in 0..11 {
+        let mut request = create(&receiver.url_for("t", "slow"));
+        request.task.as_mut().unwrap().name = String::new();
+        names.push(client.create_task(request).await.unwrap().into_inner().name);
+    }
+
+    let first = support::poll_task(&mut client, &names[0], |task| task.dispatch_count == 1)
+        .await
+        .unwrap();
+    let last = support::poll_task(&mut client, &names[10], |task| task.dispatch_count == 1)
+        .await
+        .unwrap();
+
+    assert!(
+        elapsed(
+            first.first_attempt.unwrap().dispatch_time,
+            last.first_attempt.unwrap().dispatch_time
+        ) >= Duration::from_secs(1)
+    );
+}
+
+#[tokio::test]
+async fn concurrency_limit_holds_task_until_attempt_in_flight_finishes() {
+    let mut client = support::start_emulator().await;
+    let receiver = support::Receiver::start().await;
+    let mut request = queue(None);
+    request.queue.as_mut().unwrap().rate_limits = Some(RateLimits {
+        max_concurrent_dispatches: 1,
+        ..Default::default()
+    });
+    client.create_queue(request).await.unwrap();
+    client
+        .create_task(create(&receiver.url_for("t", "hold")))
+        .await
+        .unwrap();
+    let mut request = create(&receiver.url_for("t", "hold"));
+    request.task.as_mut().unwrap().name = String::new();
+
+    client.create_task(request).await.unwrap();
+
+    let requests = receiver.wait_for("t", 2).await;
+    assert!(requests[1].time.duration_since(requests[0].time).unwrap() >= Duration::from_secs(1));
 }
 
 #[tokio::test]

@@ -197,13 +197,7 @@ async fn handle(
         .iter()
         .find_map(|rule| Some((rule, rule.bind(&method, uri.path())?)))
     else {
-        let page = include_str!("not_found.html").replace("{path}", uri.path());
-        return (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "text/html; charset=UTF-8")],
-            page,
-        )
-            .into_response();
+        return not_found(uri.path());
     };
     let pretty = !query
         .iter()
@@ -240,6 +234,16 @@ async fn handle(
         Err(status) => error(&rest.status, &status),
     };
     respond(json, pretty)
+}
+
+pub fn not_found(path: &str) -> Response {
+    let page = include_str!("not_found.html").replace("{path}", path);
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/html; charset=UTF-8")],
+        page,
+    )
+        .into_response()
 }
 
 /// Builds request from body, query and path, rejecting what Google's front end rejects

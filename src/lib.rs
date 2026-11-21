@@ -10,10 +10,13 @@ mod state;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
+use axum::http::{HeaderMap, Uri, header};
+use axum::response::Response;
 use axum::routing::get;
 use prost_reflect::DescriptorPool;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use tonic::Status;
 use tonic::service::Routes;
 use tonic::transport::server::TcpIncoming;
 
@@ -78,11 +81,23 @@ pub async fn serve(
         .into_axum_router()
         .merge(discovery)
         .merge(control::router(emulator, queues))
-        .merge(rest::router(grpc));
+        .merge(rest::router(grpc))
+        .fallback(unserved);
     tonic::transport::Server::builder()
         .accept_http1(true)
         .add_routes(routes.into())
         .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
         .await?;
     Ok(())
+}
+
+async fn unserved(headers: HeaderMap, uri: Uri) -> Response {
+    let grpc = headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|content_type| content_type.as_bytes().starts_with(b"application/grpc"));
+    if grpc {
+        Status::unimplemented("").into_http()
+    } else {
+        rest::not_found(uri.path())
+    }
 }

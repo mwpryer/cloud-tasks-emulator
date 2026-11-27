@@ -3,6 +3,9 @@
 <p align="center">Google Cloud Tasks on your machine, tested against recordings of the real service.</p>
 
 <p align="center">
+  <a href="https://crates.io/crates/cloud-tasks-emulator"><img src="https://img.shields.io/crates/v/cloud-tasks-emulator" alt="Crates.io version"></a>
+  <a href="https://github.com/mwpryer/cloud-tasks-emulator/actions/workflows/test.yml"><img src="https://github.com/mwpryer/cloud-tasks-emulator/actions/workflows/test.yml/badge.svg" alt="Test status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/crates/l/cloud-tasks-emulator" alt="Licence"></a>
   <a href="https://github.com/mwpryer/cloud-tasks-emulator/stargazers"><img src="https://img.shields.io/github/stars/mwpryer/cloud-tasks-emulator" alt="GitHub stars"></a>
 </p>
 
@@ -16,9 +19,14 @@
 
 ## Why
 
-Google ships no Cloud Tasks emulator, and real Cloud Tasks cannot reach a handler on `localhost`. Testing against it needs a project and a public tunnel. A stubbed client avoids both, but then retries, headers, deadlines and token checks first run in production.
+Google ships no Cloud Tasks emulator, and real Cloud Tasks cannot reach a handler on `localhost`. A stubbed client avoids that, but then retries, headers, deadlines and token checks first run in production.
 
-The emulator runs that whole path on your machine. Your code calls it as it would call Cloud Tasks, and your handlers receive what Cloud Tasks would send.
+| | Real Cloud Tasks | Stubbed client | Emulator |
+| --- | --- | --- | --- |
+| Runs with no GCP project | No | Yes | Yes |
+| Reaches handlers on `localhost` | Through a public tunnel | No | Yes |
+| Applies retries, rate limits and deadlines | Yes | No | Yes |
+| Sends the headers and tokens your handlers check | Yes | No | Yes |
 
 ## How it works
 
@@ -68,7 +76,7 @@ Each [release](https://github.com/mwpryer/cloud-tasks-emulator/releases) also ca
 ## Quick start
 
 ```sh
-LISTEN_ADDR=127.0.0.1:8123 OIDC_ISSUER=http://127.0.0.1:8123 QUEUES= cloud-tasks-emulator
+LISTEN_ADDR=127.0.0.1:8123 OIDC_ISSUER=http://127.0.0.1:8123 QUEUES=projects/p/locations/l/queues/q cloud-tasks-emulator
 ```
 
 | Variable | Meaning |
@@ -76,6 +84,20 @@ LISTEN_ADDR=127.0.0.1:8123 OIDC_ISSUER=http://127.0.0.1:8123 QUEUES= cloud-tasks
 | `LISTEN_ADDR` | Address that serves gRPC, REST and OIDC discovery, for example `127.0.0.1:8123` |
 | `OIDC_ISSUER` | Origin your handlers reach the emulator at. OIDC tokens name it as their issuer |
 | `QUEUES` | Full queue names separated by commas, created at startup with the default config. Empty for none |
+
+From another shell, create a task for a handler of yours:
+
+```sh
+curl http://127.0.0.1:8123/v2/projects/p/locations/l/queues/q/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"task": {"httpRequest": {"url": "http://127.0.0.1:9000/hello", "body": "aGVsbG8="}}}'
+```
+
+The emulator pushes the task and logs the handler's response:
+
+```text
+projects/p/locations/l/queues/q/tasks/2361724258241246772 http://127.0.0.1:9000/hello: 200
+```
 
 ## Docker
 
@@ -122,7 +144,24 @@ client = tasks_v2.CloudTasksClient(transport=CloudTasksGrpcTransport(channel=cha
 
 ## Handlers
 
-- HTTP tasks go to their URL with the `X-CloudTasks-*` headers.
+Each attempt carries the headers Cloud Tasks sets. Here is the quick start task with an OIDC token added, as the emulator sends it:
+
+```http
+POST /hello HTTP/1.1
+user-agent: Google-Cloud-Tasks
+x-cloudtasks-queuename: q
+x-cloudtasks-taskname: 2361724258241246772
+x-cloudtasks-taskretrycount: 0
+x-cloudtasks-taskexecutioncount: 0
+x-cloudtasks-tasketa: 1794265165.7081976
+authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+accept: */*
+host: 127.0.0.1:9000
+content-length: 5
+
+hello
+```
+
 - The emulator signs OIDC tokens with a key made each run. Handlers verify them through `<OIDC_ISSUER>/.well-known/openid-configuration`.
 - OAuth tokens are opaque, as only Google APIs could check a real one.
 - Unlike Cloud Tasks, the emulator sends tokens to http URLs, so local handlers receive them.
@@ -147,7 +186,6 @@ sequenceDiagram
 
 ## Test helpers
 
-- `QUEUES` creates queues at startup, so tests don't need to.
 - `GET /emulator/<queue name>:waitIdle` blocks until the queue holds no tasks, then returns 204. It returns 404 for an unknown queue and 409 for a paused queue with tasks left.
 - `POST /emulator:reset` puts the emulator back in its startup state, then returns 204. It drops every queue, task and CMEK config, frees the names of deleted queues and tasks, and creates the `QUEUES` queues again. It keeps the OIDC key, so handlers keep verifying tokens.
 
@@ -165,33 +203,3 @@ curl -X POST http://127.0.0.1:8123/emulator:reset
 - It serves v2 only, without the Locations RPCs.
 - The `ListQueues` filter returns `UNIMPLEMENTED` for bare words and for text comparisons other than `:`.
 - REST rejects the `fields` parameter, so it returns no partial responses.
-
-## Develop
-
-Check every change with `cargo test`, `cargo clippy --all-targets` and `cargo fmt --check`.
-
-```text
-                the same cases in tests/conformance.rs
-          ┌────────────────────────┴────────────────────────┐
-   record │                                                 │ cargo test
-          │                                                 │
-          ▼                                                 ▼
-┌───────────────────┐                             ┌───────────────────┐
-│ real Cloud Tasks  │                             │ emulator          │
-└─────────┬─────────┘                             └─────────┬─────────┘
-          │         each run records its responses          │
-          │         and the requests it pushes              │
-          │                                                 │
-          ▼                                                 ▼
-┌───────────────────┐                             ┌───────────────────┐
-│ transcript        ├───── tests/recordings ─────►│ transcript        │
-└───────────────────┘         must match          └───────────────────┘
-```
-
-`cargo test` compares the emulator with the transcripts in `tests/recordings`. To record them again, install `cloudflared` and run:
-
-```sh
-CLOUD_TASKS_PROJECT=<id> CLOUD_TASKS_LOCATION=<id> CLOUD_TASKS_SERVICE_ACCOUNT=<email> CLOUD_TASKS_TOKEN=$(gcloud auth print-access-token) cargo test --test conformance -- --ignored record
-```
-
-Record in a sandbox project, since a run creates and deletes queues there. The service account must be in that project, and you need permission to act as it.

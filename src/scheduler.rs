@@ -7,7 +7,10 @@ use crate::oidc::Issuer;
 use crate::state::{Delivery, Emulator, HttpMethod, Outcome, Request, Started, Token};
 
 pub(crate) async fn run(emulator: Arc<Emulator>, issuer: Arc<Issuer>) {
-    let client = Client::new();
+    let client = Client::builder()
+        .no_proxy()
+        .build()
+        .expect("default client config builds");
     loop {
         let Started { deliveries, wait } =
             emulator.state.lock().unwrap().start_due(SystemTime::now());

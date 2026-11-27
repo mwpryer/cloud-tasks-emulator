@@ -1,0 +1,43 @@
+mod support;
+
+use std::net::TcpListener;
+use std::process::Stdio;
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+#[tokio::test]
+async fn dispatch_ignores_proxy_variables() {
+    let receiver = support::Receiver::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut emulator = Command::new(env!("CARGO_BIN_EXE_cloud-tasks-emulator"))
+        .env("LISTEN_ADDR", address.to_string())
+        .env("OIDC_ISSUER", format!("http://{address}"))
+        .env("QUEUES", "projects/p/locations/l/queues/q")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(emulator.stderr.take().unwrap()).lines();
+    log.next_line().await.unwrap().unwrap();
+
+    reqwest::Client::new()
+        .post(format!(
+            "http://{address}/v2/projects/p/locations/l/queues/q/tasks"
+        ))
+        .body(format!(
+            r#"{{"task": {{"httpRequest": {{"url": "{}"}}}}}}"#,
+            receiver.url_for("t", "200")
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let line = log.next_line().await.unwrap().unwrap();
+    assert!(line.ends_with(": 200"), "{line}");
+}

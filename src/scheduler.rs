@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -35,14 +36,21 @@ pub(crate) async fn run(emulator: Arc<Emulator>, issuer: Arc<Issuer>) {
 }
 
 async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, delivery: Delivery) {
-    let outcome = match &delivery.request {
-        Some(request) => send(&issuer, &client, request).await,
-        None => Outcome::Unreachable,
-    };
-    let result = match outcome {
-        Outcome::Status(status) => status.to_string(),
-        Outcome::DeadlineExceeded => "deadline exceeded".to_owned(),
-        Outcome::Unreachable => "unreachable".to_owned(),
+    let (outcome, result) = match &delivery.request {
+        Some(request) => match send(&issuer, &client, request).await {
+            Ok(status) => (Outcome::Status(status), status.to_string()),
+            Err(error) if error.is_timeout() => {
+                (Outcome::DeadlineExceeded, "deadline exceeded".to_owned())
+            }
+            Err(error) => {
+                let mut cause: &dyn Error = &error;
+                while let Some(source) = cause.source() {
+                    cause = source;
+                }
+                (Outcome::Unreachable, format!("unreachable: {cause}"))
+            }
+        },
+        None => (Outcome::Unreachable, "unreachable".to_owned()),
     };
     let line = match &delivery.request {
         Some(request) => format!("{} {}: {result}\n", delivery.task, request.url),
@@ -59,7 +67,7 @@ async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, d
     emulator.wake.notify_one();
 }
 
-async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Outcome {
+async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Result<u16, reqwest::Error> {
     let method = match request.http_method {
         HttpMethod::Post => Method::POST,
         HttpMethod::Get => Method::GET,
@@ -87,9 +95,5 @@ async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Outcome {
         };
         builder = builder.bearer_auth(token);
     }
-    match builder.send().await {
-        Ok(response) => Outcome::Status(response.status().as_u16()),
-        Err(error) if error.is_timeout() => Outcome::DeadlineExceeded,
-        Err(_) => Outcome::Unreachable,
-    }
+    Ok(builder.send().await?.status().as_u16())
 }

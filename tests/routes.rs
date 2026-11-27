@@ -28,3 +28,16 @@ async fn unserved_grpc_service_is_unimplemented() {
 
     assert_eq!(status.code(), Code::Unimplemented);
 }
+
+#[tokio::test]
+async fn rest_accepts_credentials_in_query() {
+    let (_, url) = support::start_emulator_with_url().await;
+
+    let response = reqwest::get(format!(
+        "{url}/v2/projects/p/locations/l/queues?key=k&access_token=t&oauth_token=t"
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}

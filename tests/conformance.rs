@@ -5636,4 +5636,6 @@ async fn rest_follows_system_parameters(t: &mut Target) {
     t.rest("enum numbers", Method::GET, &path, "").await;
     let path = format!("/v2/{queue}?alt=json&prettyPrint=false");
     t.rest("compact", Method::GET, &path, "").await;
+    let path = format!("/v2/{queue}?quotaUser=u&prettyPrint=false");
+    t.rest("quota user", Method::GET, &path, "").await;
 }

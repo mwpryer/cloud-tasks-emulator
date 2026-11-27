@@ -206,7 +206,7 @@ async fn handle(
     let mut fields = Vec::new();
     for (key, value) in query {
         match key.as_str() {
-            "prettyPrint" => {}
+            "prettyPrint" | "key" | "access_token" | "oauth_token" | "quotaUser" => {}
             "alt" | "$alt" => match value.as_str() {
                 "json" => {}
                 "json;enum-encoding=int" => enum_numbers = true,

@@ -834,6 +834,7 @@ cases!(
     run_task_rejects_invalid_names,
     unknown_enums_fall_back_to_defaults,
     dispatch_sends_cloud_tasks_headers,
+    dispatch_sends_body_without_content_type,
     dispatch_reports_previous_responses,
     dispatch_reports_504_after_timeout,
     dispatch_follows_redirects,
@@ -2018,6 +2019,31 @@ async fn dispatch_sends_cloud_tasks_headers(t: &mut Target) {
             String::from_utf8_lossy(&requests[0].body).into_owned(),
         )),
     );
+}
+
+async fn dispatch_sends_body_without_content_type(t: &mut Target) {
+    let queue = t.queue("dispatch-body").await;
+    let request = CreateTaskRequest {
+        parent: queue.clone(),
+        task: Some(Task {
+            name: format!("{queue}/tasks/t"),
+            message_type: Some(task::MessageType::HttpRequest(HttpRequest {
+                body: b"hi".to_vec(),
+                ..http(&t.receiver.url_for("body", "200"))
+            })),
+            ..Default::default()
+        }),
+        response_view: task::View::Unspecified.into(),
+    };
+
+    t.create_task(request).await.unwrap();
+
+    let requests = t.receiver.wait_for("body", 1).await;
+    let content_type: Option<&str> = requests[0]
+        .headers
+        .get("content-type")
+        .map(|value| value.to_str().unwrap());
+    t.record("content type", Ok::<_, Status>(content_type));
 }
 
 async fn dispatch_reports_previous_responses(t: &mut Target) {

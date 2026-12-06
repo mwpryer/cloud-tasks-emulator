@@ -36,6 +36,8 @@ pub(crate) async fn run(emulator: Arc<Emulator>, issuer: Arc<Issuer>) {
 }
 
 async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, delivery: Delivery) {
+    use std::io::Write;
+
     let (outcome, result) = match &delivery.request {
         Some(request) => match send(&issuer, &client, request).await {
             Ok(status) => (Outcome::Status(status), status.to_string()),
@@ -59,13 +61,12 @@ async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, d
         .finish_attempt(&delivery, outcome, SystemTime::now());
     emulator.wake.notify_one();
 
-    // Logged last, as eprint! panics once stderr is closed
     let line = match &delivery.request {
         Some(request) => format!("{} {}: {result}\n", delivery.task, request.url),
         None => format!("{}: {result}\n", delivery.task),
     };
-    // One write, where eprintln! writes each piece separately
-    eprint!("{line}");
+    // One write, whose failure on closed stderr must not stop dispatch
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Result<u16, reqwest::Error> {

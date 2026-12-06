@@ -23,6 +23,10 @@ tonic-prost = "0.14"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
+# Panic stops emulator, where unwinding would end only task that hit it
+[profile.release]
+panic = "abort"
+
 [build-dependencies]
 protox = "0.10"
 tonic-prost-build = "0.14"

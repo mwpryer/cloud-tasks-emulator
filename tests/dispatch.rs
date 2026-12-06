@@ -1,5 +1,7 @@
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use cloud_tasks_emulator::proto::google::cloud::tasks::v2::{
@@ -11,6 +13,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use prost_types::Timestamp;
 use reqwest::StatusCode;
 use serde_json::Value;
+use tokio::net::TcpListener;
 
 fn queue(retry_config: Option<RetryConfig>) -> CreateQueueRequest {
     CreateQueueRequest {
@@ -299,6 +302,52 @@ async fn concurrency_limit_holds_task_until_attempt_in_flight_finishes() {
 
     let requests = receiver.wait_for("t", 2).await;
     assert!(requests[1].time.duration_since(requests[0].time).unwrap() >= Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn reuses_connection_when_body_follows_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (mut client, url) = support::start_emulator_with_url().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let handler = format!("http://{}/t", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = connections.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut request = [0; 1024];
+                while stream.read(&mut request).await.unwrap() > 0 {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n")
+                        .await
+                        .unwrap();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    stream.write_all(b"ok").await.unwrap();
+                }
+            });
+        }
+    });
+    let mut request = queue(None);
+    request.queue.as_mut().unwrap().rate_limits = Some(RateLimits {
+        max_concurrent_dispatches: 1,
+        ..Default::default()
+    });
+    client.create_queue(request).await.unwrap();
+    client.create_task(create(&handler)).await.unwrap();
+    let mut request = create(&handler);
+    request.task.as_mut().unwrap().name = String::new();
+    client.create_task(request).await.unwrap();
+
+    reqwest::get(format!(
+        "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

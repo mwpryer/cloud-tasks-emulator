@@ -96,5 +96,9 @@ async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Result<u16
         };
         builder = builder.bearer_auth(token);
     }
-    Ok(builder.send().await?.status().as_u16())
+    let mut response = builder.send().await?;
+    let status = response.status().as_u16();
+    // Connection returns to pool only once body is read to its end
+    while let Ok(Some(_)) = response.chunk().await {}
+    Ok(status)
 }

@@ -52,19 +52,20 @@ async fn deliver(emulator: Arc<Emulator>, issuer: Arc<Issuer>, client: Client, d
         },
         None => (Outcome::Unreachable, "unreachable".to_owned()),
     };
-    let line = match &delivery.request {
-        Some(request) => format!("{} {}: {result}\n", delivery.task, request.url),
-        None => format!("{}: {result}\n", delivery.task),
-    };
-    // One write, where eprintln! writes each piece separately
-    eprint!("{line}");
-
     emulator
         .state
         .lock()
         .unwrap()
         .finish_attempt(&delivery, outcome, SystemTime::now());
     emulator.wake.notify_one();
+
+    // Logged last, as eprint! panics once stderr is closed
+    let line = match &delivery.request {
+        Some(request) => format!("{} {}: {result}\n", delivery.task, request.url),
+        None => format!("{}: {result}\n", delivery.task),
+    };
+    // One write, where eprintln! writes each piece separately
+    eprint!("{line}");
 }
 
 async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Result<u16, reqwest::Error> {

@@ -126,10 +126,8 @@ fn insert_task(
                 .ok()
                 .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .unwrap_or_default();
-            // Cloud Tasks keeps microseconds and moves any past time to now
-            let schedule_time = (SystemTime::UNIX_EPOCH
-                + Duration::from_micros(since_epoch.as_micros() as u64))
-            .max(now);
+            // Cloud Tasks moves any past time to now
+            let schedule_time = (SystemTime::UNIX_EPOCH + since_epoch).max(now);
             if schedule_time > now + Duration::from_secs(720 * 60 * 60) {
                 return Err(Status::invalid_argument(format!(
                     "The Task.scheduleTime, {}, is too far in the future. Schedule time must be no more than 720h in the future.",

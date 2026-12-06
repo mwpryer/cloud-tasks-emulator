@@ -572,8 +572,8 @@ impl Task {
             ),
             (
                 "X-CloudTasks-TaskETA".to_owned(),
-                // Shortest decimal for float, so 1.120000 is 1.12
-                eta.as_secs_f64().to_string(),
+                // Microseconds in shortest decimal, so 1.120000 is 1.12
+                (eta.as_micros() as f64 / 1e6).to_string(),
             ),
         ];
         if let Some(previous) = previous {

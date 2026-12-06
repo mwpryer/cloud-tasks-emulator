@@ -61,6 +61,31 @@ async fn waits_for_schedule_time() {
 }
 
 #[tokio::test]
+async fn eta_header_matches_schedule_time() {
+    let mut client = support::start_emulator().await;
+    let receiver = support::Receiver::start().await;
+    client.create_queue(queue(None)).await.unwrap();
+
+    let task = client
+        .create_task(create(&receiver.url_for("t", "200")))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let schedule_time = task.schedule_time.unwrap();
+    let eta = format!(
+        "{}.{:06}",
+        schedule_time.seconds,
+        schedule_time.nanos / 1000
+    );
+    let requests = receiver.wait_for("t", 1).await;
+    assert_eq!(
+        requests[0].headers["x-cloudtasks-tasketa"],
+        eta.trim_end_matches('0').trim_end_matches('.')
+    );
+}
+
+#[tokio::test]
 async fn first_retry_waits_min_backoff() {
     let mut client = support::start_emulator().await;
     let receiver = support::Receiver::start().await;

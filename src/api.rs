@@ -809,7 +809,7 @@ impl CloudTasks for Emulator {
             "google.cloud.tasks.v2.CloudTasks.DeleteTask",
         )?;
         let mut state = self.state.lock().unwrap();
-        state
+        let removed = state
             .queues
             .get_mut(
                 request
@@ -818,8 +818,10 @@ impl CloudTasks for Emulator {
                     .expect("checked task name")
                     .0,
             )
-            .and_then(|queue| queue.remove_task(&request.name, SystemTime::now()))
-            .ok_or_else(|| Status::not_found(NOT_FOUND))?;
+            .is_some_and(|queue| queue.remove_task(&request.name, SystemTime::now()));
+        if !removed {
+            return Err(Status::not_found(NOT_FOUND));
+        }
         Ok(Response::new(()))
     }
 
@@ -865,11 +867,12 @@ impl CloudTasks for Emulator {
                     state
                         .queues
                         .get_mut(&request.parent)
-                        .and_then(|queue| queue.remove_task(task, SystemTime::now()))
+                        .is_some_and(|queue| queue.remove_task(task, SystemTime::now()))
+                        .then_some(())
                         .ok_or_else(|| Status::not_found(NOT_FOUND))
                 });
             match result {
-                Ok(_) => {
+                Ok(()) => {
                     deleted.insert(task);
                 }
                 Err(status) => {

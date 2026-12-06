@@ -417,13 +417,15 @@ impl Queue {
         Some(task)
     }
 
-    pub fn remove_task(&mut self, name: &str, now: SystemTime) -> Option<Task> {
-        let task = self.tasks.remove(name)?;
+    pub fn remove_task(&mut self, name: &str, now: SystemTime) -> bool {
+        let Some(task) = self.tasks.remove(name) else {
+            return false;
+        };
         self.run_requested.remove(name);
-        self.waiting
-            .remove(&(task.schedule_time, task.name.clone()));
-        self.removed_tasks.insert(task.name.clone(), now);
-        Some(task)
+        let waiting = (task.schedule_time, task.name);
+        self.waiting.remove(&waiting);
+        self.removed_tasks.insert(waiting.1, now);
+        true
     }
 
     pub fn purge(&mut self, now: SystemTime) {

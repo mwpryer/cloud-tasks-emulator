@@ -839,6 +839,7 @@ cases!(
     dispatch_reports_504_after_timeout,
     dispatch_follows_redirects,
     dispatch_records_response_status,
+    dispatch_drops_invalid_header_names,
     retries_stop_at_max_attempts,
     retries_stop_at_max_retry_duration,
     retries_stop_once_both_limits_pass,
@@ -2217,6 +2218,37 @@ async fn dispatch_records_response_status(t: &mut Target) {
             }),
         );
     }
+}
+
+async fn dispatch_drops_invalid_header_names(t: &mut Target) {
+    let queue = t.queue("dispatch-header-names").await;
+    let request = CreateTaskRequest {
+        parent: queue.clone(),
+        task: Some(Task {
+            name: format!("{queue}/tasks/t"),
+            message_type: Some(task::MessageType::HttpRequest(HttpRequest {
+                headers: BTreeMap::from([
+                    ("X-Custom".to_owned(), "value".to_owned()),
+                    ("X/Slash".to_owned(), "value".to_owned()),
+                ]),
+                ..http(&t.receiver.url_for("header-names", "200"))
+            })),
+            ..Default::default()
+        }),
+        response_view: task::View::Unspecified.into(),
+    };
+
+    t.create_task(request).await.unwrap();
+
+    let requests = t.receiver.wait_for("header-names", 1).await;
+    let mut names: Vec<&str> = requests[0]
+        .headers
+        .keys()
+        .map(|name| name.as_str())
+        .filter(|name| *name == "x-custom" || name.contains("slash"))
+        .collect();
+    names.sort_unstable();
+    t.record("header names", Ok::<_, Status>(names));
 }
 
 /// Fails every attempt and returns how many Cloud Tasks made before giving up

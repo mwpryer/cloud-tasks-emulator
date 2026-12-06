@@ -2,6 +2,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use reqwest::header::HeaderName;
 use reqwest::{Client, Method};
 
 use crate::oidc::Issuer;
@@ -84,7 +85,10 @@ async fn send(issuer: &Issuer, client: &Client, request: &Request) -> Result<u16
         .timeout(request.deadline)
         .body(request.body.clone());
     for (name, value) in &request.headers {
-        builder = builder.header(name, value);
+        // Cloud Tasks leaves out header whose name HTTP cannot carry
+        if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
+            builder = builder.header(name, value);
+        }
     }
     if let Some(token) = &request.token {
         let token = match token {

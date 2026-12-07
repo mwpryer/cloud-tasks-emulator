@@ -1,5 +1,53 @@
-list_operations has operation -> PermissionDenied: Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.
-wait_operation -> PermissionDenied: Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.
-cancel_operation -> PermissionDenied: Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.
-delete_operation -> PermissionDenied: Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.
+list_operations has operation -> PermissionDenied: Permission denied on the service. [
+    ErrorInfo {
+        reason: "ACCESS_DENIED",
+        domain: "googleapis.com",
+        metadata: {
+            "service": "cloudtasks.googleapis.com",
+        },
+    },
+    LocalizedMessage {
+        locale: "en-US",
+        message: "Permission denied on the service.",
+    },
+]
+wait_operation -> PermissionDenied: Permission denied on the service. [
+    ErrorInfo {
+        reason: "ACCESS_DENIED",
+        domain: "googleapis.com",
+        metadata: {
+            "service": "cloudtasks.googleapis.com",
+        },
+    },
+    LocalizedMessage {
+        locale: "en-US",
+        message: "Permission denied on the service.",
+    },
+]
+cancel_operation -> PermissionDenied: Permission denied on the service. [
+    ErrorInfo {
+        reason: "ACCESS_DENIED",
+        domain: "googleapis.com",
+        metadata: {
+            "service": "cloudtasks.googleapis.com",
+        },
+    },
+    LocalizedMessage {
+        locale: "en-US",
+        message: "Permission denied on the service.",
+    },
+]
+delete_operation -> PermissionDenied: Permission denied on the service. [
+    ErrorInfo {
+        reason: "ACCESS_DENIED",
+        domain: "googleapis.com",
+        metadata: {
+            "service": "cloudtasks.googleapis.com",
+        },
+    },
+    LocalizedMessage {
+        locale: "en-US",
+        message: "Permission denied on the service.",
+    },
+]
 get_operation -> "projects/{project}/locations/{location}/operations/{operation}"

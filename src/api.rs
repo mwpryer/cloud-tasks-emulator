@@ -33,8 +33,6 @@ const TASK_NAME_DOCS: &str = "https://cloud.google.com/tasks/docs/reference/rest
 /// Wording and code are guesses, as recording this needs Cloud KMS key
 const CMEK_HEADER_OVERRIDES: &str =
     "Queues with HTTP Target Override headers cannot be created or updated while CMEK is enabled.";
-/// How Google's front end refuses Operations RPCs that Cloud Tasks does not serve
-const UNSERVED: &str = "Method doesn't allow unregistered callers (callers without established identity). Please use API Key or other form of API consumer identity to call this API.";
 /// Dropped from task headers and rejected in queue header overrides, along with `RESERVED_PREFIXES`
 const RESERVED_HEADERS: [&str; 14] = [
     "accept-encoding",
@@ -610,11 +608,7 @@ impl CloudTasks for Emulator {
             "cloudtasks.tasks.list",
             "google.cloud.tasks.v2.CloudTasks.ListTasks",
         )?;
-        // Unlike create and get, list echoes unknown view as basic
-        let view = match response_view(request.response_view) {
-            pb::task::View::Full => pb::task::View::Full,
-            _ => pb::task::View::Basic,
-        };
+        let view = response_view(request.response_view);
         let state = self.state.lock().unwrap();
         let queue = state
             .queues
@@ -1068,28 +1062,28 @@ impl Operations for Emulator {
         &self,
         _: Request<longrunning::ListOperationsRequest>,
     ) -> Result<Response<longrunning::ListOperationsResponse>, Status> {
-        Err(Status::permission_denied(UNSERVED))
+        Err(unserved())
     }
 
     async fn delete_operation(
         &self,
         _: Request<longrunning::DeleteOperationRequest>,
     ) -> Result<Response<()>, Status> {
-        Err(Status::permission_denied(UNSERVED))
+        Err(unserved())
     }
 
     async fn cancel_operation(
         &self,
         _: Request<longrunning::CancelOperationRequest>,
     ) -> Result<Response<()>, Status> {
-        Err(Status::permission_denied(UNSERVED))
+        Err(unserved())
     }
 
     async fn wait_operation(
         &self,
         _: Request<longrunning::WaitOperationRequest>,
     ) -> Result<Response<Operation>, Status> {
-        Err(Status::permission_denied(UNSERVED))
+        Err(unserved())
     }
 }
 
@@ -1150,6 +1144,27 @@ fn check_project(name: &str, method: &str) -> Result<(), Status> {
         ));
     }
     Ok(())
+}
+
+/// How Google's front end refuses Operations RPCs that Cloud Tasks does not serve
+fn unserved() -> Status {
+    let message = "Permission denied on the service.";
+    let localized = rpc::LocalizedMessage {
+        locale: "en-US".to_owned(),
+        message: message.to_owned(),
+    };
+    detailed(
+        Code::PermissionDenied,
+        message,
+        vec![
+            error_info(
+                "ACCESS_DENIED",
+                "googleapis.com",
+                &[("service", "cloudtasks.googleapis.com")],
+            ),
+            Any::from_msg(&localized).expect("Vec grows to fit"),
+        ],
+    )
 }
 
 /// Status with `details`, which clients read from `grpc-status-details-bin` trailer
@@ -1520,11 +1535,10 @@ fn http_request(request: pb::HttpRequest) -> Result<HttpRequest, Status> {
             Ok::<_, Status>(header)
         })
         .transpose()?;
-    // Cloud Tasks stores unknown method as POST
-    let http_method = pb::HttpMethod::try_from(request.http_method)
-        .ok()
-        .and_then(http_method)
-        .unwrap_or(HttpMethod::Post);
+    let http_method = match pb::HttpMethod::try_from(request.http_method) {
+        Ok(method) => http_method(method).unwrap_or(HttpMethod::Post),
+        Err(_) => return Err(Status::invalid_argument("Unsupported http method")),
+    };
     if !request.body.is_empty() && !http_method.allows_body() {
         return Err(Status::invalid_argument(
             "Body can only be set if the http_method is POST, PUT, or PATCH.",
@@ -1735,12 +1749,10 @@ fn stored_headers(headers: BTreeMap<String, String>) -> BTreeMap<String, String>
         .collect()
 }
 
-/// Unknown view renders as basic but echoes as unspecified
 fn response_view(view: i32) -> pb::task::View {
     match pb::task::View::try_from(view) {
-        Ok(pb::task::View::Unspecified | pb::task::View::Basic) => pb::task::View::Basic,
         Ok(pb::task::View::Full) => pb::task::View::Full,
-        Err(_) => pb::task::View::Unspecified,
+        _ => pb::task::View::Basic,
     }
 }
 

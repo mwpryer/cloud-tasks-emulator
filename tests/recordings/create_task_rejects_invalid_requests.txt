@@ -7,5 +7,6 @@ body on GET -> InvalidArgument: Body can only be set if the http_method is POST,
 body on HEAD -> InvalidArgument: Body can only be set if the http_method is POST, PUT, or PATCH.
 body on DELETE -> InvalidArgument: Body can only be set if the http_method is POST, PUT, or PATCH.
 body on OPTIONS -> InvalidArgument: Body can only be set if the http_method is POST, PUT, or PATCH.
+unknown method -> InvalidArgument: Unsupported http method
 deadline 14s -> InvalidArgument: Task.dispatchDeadline must be between [15s, 30m].
 deadline 1801s -> InvalidArgument: Task.dispatchDeadline must be between [15s, 30m].

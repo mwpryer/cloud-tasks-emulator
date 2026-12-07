@@ -832,7 +832,7 @@ cases!(
     run_task_dispatches_from_paused_queue,
     run_task_backs_off_after_failure,
     run_task_rejects_invalid_names,
-    unknown_enums_fall_back_to_defaults,
+    unknown_view_renders_as_basic,
     dispatch_sends_cloud_tasks_headers,
     dispatch_sends_body_without_content_type,
     dispatch_reports_previous_responses,
@@ -1575,6 +1575,16 @@ async fn create_task_rejects_invalid_requests(t: &mut Target) {
             "body on OPTIONS",
             Some(t.task("", with_body(HttpMethod::Options))),
         ),
+        (
+            "unknown method",
+            Some(t.task(
+                "",
+                HttpRequest {
+                    http_method: 99,
+                    ..http("https://example.com/work")
+                },
+            )),
+        ),
         ("deadline 14s", Some(with_deadline(14))),
         ("deadline 1801s", Some(with_deadline(1801))),
     ] {
@@ -1891,23 +1901,10 @@ async fn delete_task_rejects_invalid_names(t: &mut Target) {
     }
 }
 
-async fn unknown_enums_fall_back_to_defaults(t: &mut Target) {
-    let queue = t.queue("unknown-enums").await;
+async fn unknown_view_renders_as_basic(t: &mut Target) {
+    let queue = t.queue("unknown-view").await;
     let name = format!("{queue}/tasks/t");
 
-    let method = t
-        .create_task(CreateTaskRequest {
-            parent: queue.clone(),
-            task: Some(t.task(
-                "",
-                HttpRequest {
-                    http_method: 99,
-                    ..http("https://example.com/work")
-                },
-            )),
-            response_view: task::View::Unspecified.into(),
-        })
-        .await;
     let created = t
         .create_task(CreateTaskRequest {
             parent: queue.clone(),
@@ -1935,25 +1932,16 @@ async fn unknown_enums_fall_back_to_defaults(t: &mut Target) {
         })
         .await;
 
-    t.record(
-        "create_task method 99",
-        method.map(|task| task.message_type),
-    );
-    t.record(
-        "create_task view 99",
-        created.map(|task| (task::View::try_from(task.view), task.message_type)),
-    );
-    t.record(
-        "get_task view 99",
-        got.map(|task| (task::View::try_from(task.view), task.message_type)),
-    );
+    // Leaves out echoed view, which real Cloud Tasks fills with different number each run
+    t.record("create_task view 99", created.map(|task| task.message_type));
+    t.record("get_task view 99", got.map(|task| task.message_type));
     t.record(
         "list_tasks view 99",
         listed.map(|response| {
             response
                 .tasks
-                .iter()
-                .map(|task| task::View::try_from(task.view))
+                .into_iter()
+                .map(|task| task.message_type)
                 .collect::<Vec<_>>()
         }),
     );

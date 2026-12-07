@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::uri::PathAndQuery;
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -74,6 +74,7 @@ pub fn router(grpc: Routes) -> Router {
     });
     Router::new()
         .route("/v2/{*path}", any(handle))
+        .layer(DefaultBodyLimit::disable())
         .with_state(rest)
 }
 
@@ -487,7 +488,7 @@ async fn call(
     rule: &Rule,
     request: DynamicMessage,
 ) -> Result<DynamicMessage, rpc::Status> {
-    let mut client = tonic::client::Grpc::new(grpc.clone());
+    let mut client = tonic::client::Grpc::new(grpc.clone()).max_decoding_message_size(usize::MAX);
     let Ok(()) = client.ready().await;
     let codec = DynamicCodec(rule.output.clone());
     match client

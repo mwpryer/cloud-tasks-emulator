@@ -863,6 +863,7 @@ cases!(
     batch_create_tasks_fails_when_every_request_fails,
     batch_create_tasks_rejects_invalid_requests,
     batch_create_tasks_names_operation_by_request_id,
+    batch_create_tasks_takes_large_batches,
     batch_delete_tasks_deletes_every_task,
     batch_delete_tasks_reports_failed_requests,
     batch_delete_tasks_fails_when_every_request_fails,
@@ -887,6 +888,7 @@ cases!(
     rest_manages_tasks,
     rest_runs_tasks,
     rest_runs_batches,
+    rest_takes_large_batches,
     rest_manages_iam_policies,
     rest_manages_cmek_config,
     rest_reports_errors,
@@ -4822,6 +4824,38 @@ async fn batch_create_tasks_names_operation_by_request_id(t: &mut Target) {
     t.record("get_task", got.map(|task| task.name));
 }
 
+async fn batch_create_tasks_takes_large_batches(t: &mut Target) {
+    let queue = t.queue("batch-large").await;
+    let requests = ["a", "b", "c", "d", "e"]
+        .map(|id| CreateTaskRequest {
+            parent: queue.clone(),
+            task: Some(t.task(
+                &format!("{queue}/tasks/{id}"),
+                HttpRequest {
+                    body: vec![0; 1_000_000],
+                    ..http("https://example.com/work")
+                },
+            )),
+            response_view: task::View::Unspecified.into(),
+        })
+        .to_vec();
+    let request = BatchCreateTasksRequest {
+        parent: queue,
+        requests,
+        request_id: String::new(),
+    };
+
+    let result = t.batch_create_tasks(request).await;
+
+    t.record(
+        "5 tasks of 1 MB, tasks created",
+        result.map(|operation| match operation.result {
+            Some(Ok((_, response))) => response.tasks.len(),
+            _ => 0,
+        }),
+    );
+}
+
 async fn batch_delete_tasks_deletes_every_task(t: &mut Target) {
     let queue = t.queue("batch-delete").await;
     for id in ["a", "b"] {
@@ -5576,6 +5610,35 @@ async fn rest_runs_batches(t: &mut Target) {
         t.json_placeholder(operation, "/metadata/endTime", "{end_time}");
     }
     t.json_placeholder(&created, "/response/tasks/0/createTime", "{create_time}");
+}
+
+async fn rest_takes_large_batches(t: &mut Target) {
+    let queue = t.queue("rest-large").await;
+    let body = STANDARD.encode(vec![0; 1_000_000]);
+    let requests = ["a", "b"].map(|id| {
+        json!({
+            "parent": queue,
+            "task": {
+                "name": format!("{queue}/tasks/{id}"),
+                "scheduleTime": t.tomorrow.to_string(),
+                "httpRequest": {"url": "https://example.com/work", "body": body},
+            },
+        })
+    });
+    let create = json!({
+        "requests": requests,
+        "requestId": format!("{}-rest-large", t.run),
+    });
+
+    let path = format!("/v2/{queue}/tasks:batchCreate");
+    let created = t
+        .rest("2 tasks of 1 MB", Method::POST, &path, &create.to_string())
+        .await;
+
+    t.json_placeholder(&created, "/metadata/startTime", "{start_time}");
+    t.json_placeholder(&created, "/metadata/endTime", "{end_time}");
+    t.json_placeholder(&created, "/response/tasks/0/createTime", "{create_time}");
+    t.json_placeholder(&created, "/response/tasks/1/createTime", "{create_time}");
 }
 
 async fn rest_manages_iam_policies(t: &mut Target) {

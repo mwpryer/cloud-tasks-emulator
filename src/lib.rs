@@ -74,8 +74,9 @@ pub async fn serve(
         .route("/.well-known/openid-configuration", get(oidc::discovery))
         .route("/jwks", get(oidc::jwks))
         .with_state(issuer);
-    let grpc = Routes::new(CloudTasksServer::from_arc(emulator.clone()))
-        .add_service(OperationsServer::from_arc(emulator.clone()));
+    let cloud_tasks =
+        CloudTasksServer::from_arc(emulator.clone()).max_decoding_message_size(usize::MAX);
+    let grpc = Routes::new(cloud_tasks).add_service(OperationsServer::from_arc(emulator.clone()));
     let routes = grpc
         .clone()
         .into_axum_router()

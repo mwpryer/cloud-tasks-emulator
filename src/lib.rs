@@ -10,7 +10,9 @@ mod state;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
-use axum::http::{HeaderMap, Uri, header};
+use axum::extract::Request;
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware;
 use axum::response::Response;
 use axum::routing::get;
 use prost_reflect::DescriptorPool;
@@ -83,13 +85,25 @@ pub async fn serve(
         .merge(discovery)
         .merge(control::router(emulator, queues))
         .merge(rest::router(grpc))
-        .fallback(unserved);
+        .fallback(unserved)
+        .layer(middleware::map_request(refuse_web_pages));
     tonic::transport::Server::builder()
         .accept_http1(true)
         .add_routes(routes.into())
         .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
         .await?;
     Ok(())
+}
+
+/// Refuses any `Origin`, as emulator serves no pages of its own that could send one
+async fn refuse_web_pages(request: Request) -> Result<Request, (StatusCode, &'static str)> {
+    if request.headers().contains_key(header::ORIGIN) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "The emulator refuses requests from web pages",
+        ));
+    }
+    Ok(request)
 }
 
 async fn unserved(headers: HeaderMap, uri: Uri) -> Response {

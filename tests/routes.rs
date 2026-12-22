@@ -8,7 +8,7 @@ use cloud_tasks_emulator::proto::google::cloud::tasks::v2::{
 use cloud_tasks_emulator::proto::google::iam::v1::GetIamPolicyRequest;
 use cloud_tasks_emulator::proto::google::iam::v1::iam_policy_client::IamPolicyClient;
 use prost_types::Timestamp;
-use reqwest::StatusCode;
+use reqwest::{StatusCode, header};
 use tonic::Code;
 
 #[tokio::test]
@@ -46,6 +46,34 @@ async fn rest_accepts_credentials_in_query() {
     .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn rest_refuses_web_pages() {
+    let (_, url) = support::start_emulator_with_url().await;
+
+    let response = reqwest::Client::new()
+        .get(format!("{url}/v2/projects/p/locations/l/queues"))
+        .header(header::ORIGIN, "https://example.com")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn reset_refuses_web_pages() {
+    let (_, url) = support::start_emulator_with_url().await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{url}/emulator:reset"))
+        .header(header::ORIGIN, "https://example.com")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

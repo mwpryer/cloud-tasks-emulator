@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 use aws_lc_rs::digest;
@@ -16,6 +17,20 @@ pub(crate) struct Issuer {
     /// Lazy, as making it takes up to 300 ms
     key: LazyLock<RsaKeyPair>,
     key_id: String,
+    cache: Mutex<TokenCache>,
+}
+
+/// Tokens issued in one second, kept as signing takes about 1 ms
+#[derive(Default)]
+struct TokenCache {
+    issued: u64,
+    tokens: HashMap<TokenKey, String>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct TokenKey {
+    service_account_email: String,
+    audience: String,
 }
 
 impl Issuer {
@@ -26,6 +41,7 @@ impl Issuer {
                 RsaKeyPair::generate(KeySize::Rsa2048).expect("RSA key generation succeeds")
             }),
             key_id: format!("{:032x}", rand::random::<u128>()),
+            cache: Mutex::default(),
         }
     }
 
@@ -34,6 +50,22 @@ impl Issuer {
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("times are after the epoch")
             .as_secs();
+        let token_key = TokenKey {
+            service_account_email: service_account_email.to_owned(),
+            audience: audience.to_owned(),
+        };
+        {
+            let mut cache = self.cache.lock().unwrap();
+            if cache.issued != issued {
+                *cache = TokenCache {
+                    issued,
+                    tokens: HashMap::new(),
+                };
+            }
+            if let Some(token) = cache.tokens.get(&token_key) {
+                return token.clone();
+            }
+        }
         // Stands in for service account's numeric unique ID, which only IAM knows
         let hash = digest::digest(&digest::SHA256, service_account_email.as_bytes());
         let unique_id = format!(
@@ -65,7 +97,12 @@ impl Issuer {
                 &mut signature,
             )
             .expect("signature fits the modulus");
-        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
+        let token = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature));
+        let mut cache = self.cache.lock().unwrap();
+        if cache.issued == issued {
+            cache.tokens.insert(token_key, token.clone());
+        }
+        token
     }
 }
 

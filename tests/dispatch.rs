@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use cloud_tasks_emulator::proto::google::cloud::tasks::v2::{
-    CreateQueueRequest, CreateTaskRequest, HttpRequest, OidcToken, PauseQueueRequest, Queue,
-    RateLimits, RetryConfig, Task, http_request, task,
+    CreateQueueRequest, CreateTaskRequest, DeleteQueueRequest, HttpRequest, OidcToken,
+    PauseQueueRequest, PurgeQueueRequest, Queue, RateLimits, RetryConfig, Task, http_request, task,
 };
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -341,11 +341,14 @@ async fn reuses_connection_when_body_follows_headers() {
     request.task.as_mut().unwrap().name = String::new();
     client.create_task(request).await.unwrap();
 
-    reqwest::get(format!(
-        "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
-    ))
-    .await
-    .unwrap();
+    reqwest::Client::new()
+        .get(format!(
+            "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+        ))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
 
     assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
@@ -403,6 +406,48 @@ async fn oidc_token_verifies_with_discovered_keys() {
 }
 
 #[tokio::test]
+async fn retry_a_second_later_sends_new_oidc_token() {
+    let mut client = support::start_emulator().await;
+    let receiver = support::Receiver::start().await;
+    let retry_config = RetryConfig {
+        min_backoff: Some(prost_types::Duration {
+            seconds: 1,
+            nanos: 0,
+        }),
+        ..Default::default()
+    };
+    client
+        .create_queue(queue(Some(retry_config)))
+        .await
+        .unwrap();
+    let request = CreateTaskRequest {
+        parent: "projects/p/locations/l/queues/q".to_owned(),
+        task: Some(Task {
+            message_type: Some(task::MessageType::HttpRequest(HttpRequest {
+                url: receiver.url_for("t", "500,200"),
+                authorization_header: Some(http_request::AuthorizationHeader::OidcToken(
+                    OidcToken {
+                        service_account_email: "tasks@p.iam.gserviceaccount.com".to_owned(),
+                        audience: "https://example.com/audience".to_owned(),
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        response_view: task::View::Unspecified.into(),
+    };
+
+    client.create_task(request).await.unwrap();
+
+    let requests = receiver.wait_for("t", 2).await;
+    assert_ne!(
+        requests[0].headers["authorization"],
+        requests[1].headers["authorization"]
+    );
+}
+
+#[tokio::test]
 async fn wait_idle_answers_once_queue_has_no_tasks() {
     let receiver = support::Receiver::start().await;
     let (mut client, url) = support::start_emulator_with_url().await;
@@ -412,11 +457,14 @@ async fn wait_idle_answers_once_queue_has_no_tasks() {
         .await
         .unwrap();
 
-    let response = reqwest::get(format!(
-        "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
-    ))
-    .await
-    .unwrap();
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+        ))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
 
     assert_eq!(
         (response.status(), receiver.received("t").len()),
@@ -471,4 +519,97 @@ async fn wait_idle_rejects_paused_queue_with_tasks() {
             "Queue projects/p/locations/l/queues/q is paused with tasks left".to_owned()
         )
     );
+}
+
+#[tokio::test]
+async fn wait_idle_answers_once_queue_is_purged() {
+    let (mut client, url) = support::start_emulator_with_url().await;
+    client.create_queue(queue(None)).await.unwrap();
+    let mut request = create("http://127.0.0.1:1/t");
+    request.task.as_mut().unwrap().schedule_time = Some(Timestamp::from(
+        SystemTime::now() + Duration::from_secs(24 * 60 * 60),
+    ));
+    client.create_task(request).await.unwrap();
+    let idle = tokio::spawn(
+        reqwest::Client::new()
+            .get(format!(
+                "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+            ))
+            .timeout(Duration::from_secs(5))
+            .send(),
+    );
+    // Lets wait start first
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    client
+        .purge_queue(PurgeQueueRequest {
+            name: "projects/p/locations/l/queues/q".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        idle.await.unwrap().unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn wait_idle_rejects_queue_paused_while_waiting() {
+    let (mut client, url) = support::start_emulator_with_url().await;
+    client.create_queue(queue(None)).await.unwrap();
+    let mut request = create("http://127.0.0.1:1/t");
+    request.task.as_mut().unwrap().schedule_time = Some(Timestamp::from(
+        SystemTime::now() + Duration::from_secs(24 * 60 * 60),
+    ));
+    client.create_task(request).await.unwrap();
+    let idle = tokio::spawn(
+        reqwest::Client::new()
+            .get(format!(
+                "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+            ))
+            .timeout(Duration::from_secs(5))
+            .send(),
+    );
+    // Lets wait start first
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    client
+        .pause_queue(PauseQueueRequest {
+            name: "projects/p/locations/l/queues/q".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(idle.await.unwrap().unwrap().status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn wait_idle_rejects_queue_deleted_while_waiting() {
+    let (mut client, url) = support::start_emulator_with_url().await;
+    client.create_queue(queue(None)).await.unwrap();
+    let mut request = create("http://127.0.0.1:1/t");
+    request.task.as_mut().unwrap().schedule_time = Some(Timestamp::from(
+        SystemTime::now() + Duration::from_secs(24 * 60 * 60),
+    ));
+    client.create_task(request).await.unwrap();
+    let idle = tokio::spawn(
+        reqwest::Client::new()
+            .get(format!(
+                "{url}/emulator/projects/p/locations/l/queues/q:waitIdle"
+            ))
+            .timeout(Duration::from_secs(5))
+            .send(),
+    );
+    // Lets wait start first
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    client
+        .delete_queue(DeleteQueueRequest {
+            name: "projects/p/locations/l/queues/q".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(idle.await.unwrap().unwrap().status(), StatusCode::NOT_FOUND);
 }

@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::Notify;
+use axum::body::Bytes;
+use tokio::sync::{Notify, watch};
 use url::Url;
 
 use crate::names;
@@ -46,6 +47,8 @@ pub(crate) struct Queue {
     tokens: f64,
     refilled_at: SystemTime,
     in_flight: u32,
+    /// Tells waitIdle that queue emptied or paused, and closes once queue is deleted or reset
+    pub settled: watch::Sender<()>,
 }
 
 /// Settings that CreateQueue sets and UpdateQueue replaces
@@ -135,7 +138,7 @@ pub(crate) struct HttpRequest {
     pub http_method: HttpMethod,
     /// In name order
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     pub authorization_header: Option<AuthorizationHeader>,
 }
 
@@ -218,7 +221,7 @@ pub(crate) struct Request {
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub token: Option<Token>,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     pub deadline: Duration,
 }
 
@@ -398,6 +401,7 @@ impl Queue {
             },
             refilled_at: now,
             in_flight: 0,
+            settled: watch::Sender::new(()),
         }
     }
 
@@ -425,6 +429,9 @@ impl Queue {
         let waiting = (task.schedule_time, task.name);
         self.waiting.remove(&waiting);
         self.removed_tasks.insert(waiting.1, now);
+        if self.tasks.is_empty() {
+            self.settled.send_replace(());
+        }
         true
     }
 
@@ -435,6 +442,7 @@ impl Queue {
         for name in std::mem::take(&mut self.tasks).into_keys() {
             self.removed_tasks.insert(name, now);
         }
+        self.settled.send_replace(());
     }
 }
 

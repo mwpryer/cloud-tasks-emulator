@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -59,7 +58,7 @@ async fn wait_idle(State(emulator): State<Arc<Emulator>>, Path(path): Path<Strin
         return StatusCode::NOT_FOUND.into_response();
     };
     loop {
-        {
+        let mut settled = {
             let state = emulator.state.lock().unwrap();
             let Some(queue) = state.queues.get(name) else {
                 return (
@@ -78,7 +77,9 @@ async fn wait_idle(State(emulator): State<Arc<Emulator>>, Path(path): Path<Strin
                 )
                     .into_response();
             }
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+            queue.settled.subscribe()
+        };
+        // Errs once delete or reset drops queue, which next pass checks
+        let _ = settled.changed().await;
     }
 }

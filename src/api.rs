@@ -423,6 +423,7 @@ impl CloudTasks for Emulator {
             .get_mut(&request.name)
             .ok_or_else(|| Status::not_found(QUEUE_NOT_FOUND))?;
         queue.state = QueueState::Paused;
+        queue.settled.send_replace(());
         Ok(Response::new(queue_to_proto(queue)))
     }
 
@@ -1550,7 +1551,7 @@ fn http_request(request: pb::HttpRequest) -> Result<HttpRequest, Status> {
         url: request.url,
         http_method,
         headers: headers.into_iter().collect(),
-        body: request.body,
+        body: request.body.into(),
         authorization_header,
     })
 }
@@ -1878,7 +1879,7 @@ fn task_to_proto(task: &Task, view: pb::task::View) -> pb::Task {
             http_method: http_method_to_proto(request.http_method).into(),
             headers: request.headers.iter().cloned().collect(),
             body: if view == pb::task::View::Full {
-                request.body.clone()
+                request.body.to_vec()
             } else {
                 Vec::new()
             },
